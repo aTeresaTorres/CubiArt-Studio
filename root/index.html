@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CUBI ART</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header id="top">
+  <div class="row1">
+    <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3 6.5v11L12 22l9-4.5v-11z" fill="#e8506a"/><path d="M12 2 3 6.5 12 11l9-4.5z" fill="#f58a9c"/><path d="M12 11v11l9-4.5v-11z" fill="#c93752"/></svg>
+    <span id="title"></span>
+    <span id="prices"></span>
+  </div>
+  <div class="row2">
+    <div class="menu"><button class="mbtn" data-m="file">Archivo</button>
+      <div class="drop" id="m-file">
+        <button data-a="new">Nuevo</button><button data-a="open">Abrir</button><hr>
+        <button data-a="save">Guardar</button><button data-a="saveas">Guardar como</button>
+        <div class="sub"><button class="has">Exportar como</button>
+          <div class="drop2"><button data-a="png">.png (PNG)</button><button data-a="jpg">.jpg (JPG)</button><button data-a="cub">.cub (Cubi Art)</button></div></div><hr>
+        <button data-a="close">Cerrar</button><button data-a="exit">Salir</button>
+      </div></div>
+    <div class="menu"><button class="mbtn" data-m="edit">Editar</button>
+      <div class="drop" id="m-edit"><button data-a="undo">Deshacer <kbd>Ctrl+Z</kbd></button><button data-a="redo">Rehacer <kbd>Ctrl+Y</kbd></button></div></div>
+    <button class="ib" id="undo" title="Deshacer">↶</button><button class="ib" id="redo" title="Rehacer">↷</button>
+    <div class="zoom"><input id="zin" value="16.66%" aria-label="Zoom"><button class="ib" id="zm">−</button><button class="ib" id="zp">+</button><button class="ib" id="zf" title="Ajustar al dibujo">▢</button></div>
+    <button id="mode" class="mode" title="Modo espejo">Normal</button>
+    <span class="grow"></span>
+    <button id="btnAn" class="an">Análisis</button>
+  </div>
+</header>
+<main>
+  <aside id="left">
+    <canvas id="mm" width="160" height="160"></canvas>
+    <div class="zrow"><span>Zoom</span><span id="zl">16.7%</span><button class="ib" id="zm2">−</button><button class="ib" id="zp2">+</button><button class="ib" id="zf2">▢</button></div>
+    <div id="wheel"><div id="ring"></div><div id="sv"></div><i id="hh"></i><i id="sh"></i></div>
+    <div class="cur"><span id="swatch"></span><input id="hex" maxlength="7" aria-label="Color en hex"></div>
+    <div class="palhead"><button class="ib" id="palAll" title="Ver toda la paleta">▦</button></div>
+    <div id="pal"></div>
+    <div id="tools">
+      <button data-t="paint" title="Cuadro: agrega un cuadro del color seleccionado">🖌️</button>
+      <button data-t="erase" title="Borrador: quita el cuadro completo">🧽</button>
+      <button data-t="bucket" title="Cubeta: cambia los cuadros contiguos del mismo color">🪣</button>
+    </div>
+    <section id="hojas">
+      <div class="hhead"><b>Hojas</b><button id="hEdit" class="small">Editar hojas</button><button id="hAdd" class="ib" title="Agregar hoja">+</button></div>
+      <div id="hlist"></div>
+    </section>
+  </aside>
+  <section id="view">
+    <canvas id="cv"></canvas>
+    <div id="scroller"><div id="spacer"></div></div>
+    <aside id="an" hidden></aside>
+  </section>
+</main>
+<div id="modal" hidden></div>
+<input type="file" id="file" accept=".cub,application/json" hidden>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="app.js"></script>
+</body>
+</html>
+ 
