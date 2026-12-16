@@ -196,9 +196,8 @@ function analyze() {
   const colors = [...per.values()].map(o => { g.cuadros += o.cuadros; g.bordes += o.bordes; return fin(o); });
   fin(g);
   for (const c of colors) { const h = S.hojas.find(x => x.hex.toLowerCase() === c.hex.toLowerCase()); c.label = h ? h.name : 'Sin hoja asignada (' + c.hex + ')'; }
-  const price = n => ({ gasto: n * 4, venta: n * 15 });
-  // REGLA VENTA: se siguió la fórmula escrita (hojas * 15) y no el $10 de la imagen de ejemplo.
-  // Si se decide que debe ser $10, cambiar 15 por 10 en la línea de arriba (una sola línea).
+  const price = n => ({ gasto: n * 4, venta: n * 20 });
+  // REGLA VENTA: se siguió la fórmula escrita (hojas * 20)
   g.p2 = price(g.h2); g.p3 = price(g.h3);
   return { g, colors };
 }
