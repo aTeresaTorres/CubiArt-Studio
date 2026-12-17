@@ -1,5 +1,5 @@
 'use strict';
-/* ============ CUBI ART ============ */
+/* ============ CUBI ART · Editor ============ */
 const $ = id => document.getElementById(id);
 const R = 250;                      // radio del lienzo en celdas (se puede ampliar)
 const BASE = 240;                   // px por celda a 100% de zoom (16.66% => 40px)
@@ -12,72 +12,11 @@ const DEF_HOJAS = [['Rojas', '#ff0000'], ['Naranjas', '#ff8c00'], ['Amarillas', 
  
 const S = {
   cells: new Map(), enabled: new Set(), color: '#ffffff', tool: 'paint', zoom: 0.1666, mirror: false,
-  name: null, id: null, prices: null, dirty: false, undo: [], redo: [], editHojas: false,
+  lienzo: {},                       // identidad del lienzo abierto: cambia al abrir otro o crear uno nuevo
+  name: null, id: null, prices: null, dirty: false, undo: [], redo: [],
   hojas: DEF_HOJAS.map(([name, hex]) => ({ name, hex })),
   h: 0, s: 0, v: 1
 };
- 
-/* ---------- Persistencia (Supabase, con respaldo en localStorage) ---------- */
-const SUPABASE_URL = 'https://ejltetirczsegknskbro.supabase.co';
-const SUPABASE_KEY = 'sb_publishable_-YN86m4b2vQ91IRRApX1BA_ykzNNAnU';
-const USE_SB = !SUPABASE_URL.startsWith('PEGA') && !SUPABASE_KEY.startsWith('PEGA') && window.supabase;
-const sb = USE_SB ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
- 
-async function currentUser() {
-  const { data: { user } } = await sb.auth.getUser();
-  if (user) return user;
-  const email = prompt('Escribe tu correo para iniciar sesión (te llegará un enlace):');
-  if (!email) throw { silent: true };
-  const { error } = await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.href.split('#')[0] } });
-  if (error) throw error;
-  alert('Te enviamos un enlace al correo. Ábrelo, vuelve a esta página e intenta de nuevo.');
-  throw { silent: true };
-}
- 
-// --- Respaldo local (se usa solo si aún no pegaste las llaves) ---
-const LS = 'cubiart.drawings';
-const readLS = () => { try { return JSON.parse(localStorage.getItem(LS)) || []; } catch { return []; } };
- 
-async function saveDrawing(name, data, thumb) {
-  if (USE_SB) {
-    const user = await currentUser();
-    const q = S.id ? sb.from('drawings').update({ name, data, thumb }).eq('id', S.id)
-                   : sb.from('drawings').insert({ user_id: user.id, name, data, thumb });
-    const { data: r, error } = await q.select('id').single();
-    if (error) throw error; return r.id;
-  }
-  const all = readLS(); const now = new Date().toISOString();
-  let it = all.find(d => d.id === S.id) || all.find(d => d.name === name);
-  if (!it) { it = { id: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now())), created_at: now }; all.push(it); }
-  Object.assign(it, { name, data, thumb, updated_at: now });
-  localStorage.setItem(LS, JSON.stringify(all)); return it.id;
-}
-async function loadDrawing(id) {
-  if (USE_SB) { const { data, error } = await sb.from('drawings').select('data').eq('id', id).single(); if (error) throw error; return data.data; }
-  const d = readLS().find(x => x.id === id); return d ? d.data : null;
-}
-async function listDrawings() {
-  if (USE_SB) { await currentUser(); const { data, error } = await sb.from('drawings').select('id,name,thumb,updated_at').order('updated_at', { ascending: false }); if (error) throw error; return data; }
-  return readLS().map(({ id, name, thumb, updated_at }) => ({ id, name, thumb, updated_at }));
-}
- 
-/* ---------- Inventario de hojas (= paleta): por usuario, NO va dentro del .cub ---------- */
-const LSH = 'cubiart.hojas';
-const localHojas = () => { try { const l = JSON.parse(localStorage.getItem(LSH)); return Array.isArray(l) && l.length ? l : null; } catch { return null; } };
-let hTimer = 0;
-function hojasChanged() { localStorage.setItem(LSH, JSON.stringify(S.hojas)); ui(); clearTimeout(hTimer); hTimer = setTimeout(pushHojas, 600); }
-async function pushHojas() {                       // sube el inventario a la tabla `hojas` (solo si hay sesión)
-  if (!USE_SB) return; const { data: { user } } = await sb.auth.getUser(); if (!user) return;
-  let r = await sb.from('hojas').delete().eq('user_id', user.id); if (r.error) return fail(r.error);
-  r = await sb.from('hojas').insert(S.hojas.map((h, i) => ({ user_id: user.id, name: h.name, hex: h.hex, position: i }))); if (r.error) fail(r.error);
-}
-async function pullHojas() {                       // baja el inventario; si la nube está vacía, sube el local
-  if (!USE_SB) return; const { data: { user } } = await sb.auth.getUser(); if (!user) return;
-  const { data, error } = await sb.from('hojas').select('name,hex').order('position'); if (error) return fail(error);
-  if (data.length) { S.hojas = data.map(({ name, hex }) => ({ name, hex })); localStorage.setItem(LSH, JSON.stringify(S.hojas)); ui(); } else pushHojas();
-}
-if (USE_SB) sb.auth.onAuthStateChange(() => setTimeout(pullHojas, 0));
-const fail = e => { if (!(e && e.silent)) alert('Error con la base de datos: ' + ((e && e.message) || e)); };
  
 /* ---------- Geometría y estado ---------- */
 const sc = $('scroller'), cv = $('cv'), ctx = cv.getContext('2d'), sp = $('spacer');
@@ -112,7 +51,7 @@ function fit() {
   const b = bounds() || { x0: 0, y0: 0, x1: 0, y1: 0 };
   const w = b.x1 - b.x0 + 5, h = b.y1 - b.y0 + 5;
   S.zoom = clamp(Math.min(sc.clientWidth / w, sc.clientHeight / h) / BASE, 0.04, 0.5); sizeSpacer();
-  centerCell((b.x0 + b.x1) / 2 - .5 + (S.mirror ? 1 : 0) * 0, (b.y0 + b.y1) / 2 - .5); ui(); redraw();
+  centerCell((b.x0 + b.x1) / 2 - .5, (b.y0 + b.y1) / 2 - .5); ui(); redraw();
 }
  
 /* ---------- Dibujo ---------- */
@@ -169,6 +108,7 @@ sc.addEventListener('mousedown', e => {
   e.preventDefault();
   if (e.button === 1) { pan = { x: e.clientX, y: e.clientY, l: sc.scrollLeft, t: sc.scrollTop }; return; }
   if (e.button > 2) return;
+  document.activeElement.blur();                       // confirma lo que se esté escribiendo (nombre, precio, zoom)
   stroke = { btn: e.button, before: snap(), changed: false }; lastKey = null; apply(e, true);
 });
 window.addEventListener('mousemove', e => {
@@ -184,18 +124,18 @@ function undo() { if (!S.undo.length) return; S.redo.push(snap()); restore(S.und
 function redo() { if (!S.redo.length) return; S.undo.push(snap()); restore(S.redo.pop()); changed(); }
  
 /* ---------- Análisis ---------- */
-function analyze() {
+function analyze(cells = S.cells) {
   const per = new Map();
-  for (const [k, c] of S.cells) {
+  for (const [k, c] of cells) {
     const [x, y] = k.split(',').map(Number), o = per.get(c) || { hex: c, cuadros: 0, bordes: 0 }; o.cuadros++;
-    for (const [dx, dy] of DIRS) if (!S.cells.has(K(x + dx, y + dy))) o.bordes++;   // lado descubierto = +1 papelito (del color de esta celda)
+    for (const [dx, dy] of DIRS) if (!cells.has(K(x + dx, y + dy))) o.bordes++;   // lado descubierto = +1 papelito (del color de esta celda)
     per.set(c, o);
   }
   const fin = o => { o.pc = o.cuadros * 8; o.total = o.pc + o.bordes; o.h2 = Math.ceil(o.total / 84); o.h3 = Math.ceil(o.total / 36); return o; };
   const g = { cuadros: 0, bordes: 0 };
   const colors = [...per.values()].map(o => { g.cuadros += o.cuadros; g.bordes += o.bordes; return fin(o); });
   fin(g);
-  for (const c of colors) { const h = S.hojas.find(x => x.hex.toLowerCase() === c.hex.toLowerCase()); c.label = h ? h.name : 'Sin hoja asignada (' + c.hex + ')'; }
+  for (const c of colors) { const h = S.hojas.find(x => x.hex.toLowerCase() === c.hex.toLowerCase()); c.hoja = h; c.label = h ? h.name : 'Sin hoja asignada (' + c.hex + ')'; }
   const price = n => ({ gasto: n * 4, venta: n * 20 });
   // REGLA VENTA: se siguió la fórmula escrita (hojas * 20)
   g.p2 = price(g.h2); g.p3 = price(g.h3);
@@ -233,15 +173,14 @@ dragOn($('wheel'), e => {
  
 /* ---------- Interfaz ---------- */
 function ui() {
-  $('title').innerHTML = 'CUBI ART ' + (S.name ? '' : '(No guardado) ') + esc((S.name || 'NuevoLienzo') + '.cub') + (S.dirty ? ' (*)' : '');
-  $('prices').innerHTML = S.prices ? `<span>2x2: $${S.prices.p2}</span><span>3x3: $${S.prices.p3}</span>` : '';
-  const z = (S.zoom * 100); $('zin').value = z.toFixed(2) + '%'; $('zl').textContent = z.toFixed(1) + '%';
+  $('nog').hidden = !!S.id; $('fname').textContent = (S.name || 'NuevoLienzo') + '.cub'; $('mod').hidden = !S.dirty;
+  for (const p of ['p2', 'p3']) $(p).textContent = S.prices && S.prices[p] != null ? '$' + S.prices[p] : '$ –';
+  const z = (S.zoom * 100); $('zin').value = z.toFixed(2) + '%';
   $('swatch').style.background = S.color; if (document.activeElement !== $('hex')) $('hex').value = S.color;
   $('undo').disabled = !S.undo.length; $('redo').disabled = !S.redo.length;
   $('pal').innerHTML = S.hojas.map((p, i) => `<button class="sw ${p.hex === S.color ? 'sel' : ''}" data-i="${i}" style="background:${p.hex}" title="${esc(p.name)}"></button>`).join('');
   document.querySelectorAll('#tools button').forEach(b => b.classList.toggle('on', b.dataset.t === S.tool));
-  $('hEdit').classList.toggle('on', S.editHojas);
-  $('hlist').innerHTML = S.hojas.map((h, i) => `<div class="hrow"><i style="background:${h.hex}"></i><span title="${esc(h.hex)}">${esc(h.name)}</span>${S.editHojas ? `<button data-e="${i}" title="Editar">✏️</button><button data-d="${i}" title="Borrar">🗑️</button>` : ''}</div>`).join('') || '<span class="muted">Sin hojas</span>';
+  $('hlist').innerHTML = S.hojas.map(h => `<div class="hrow"><i style="background:${h.hex}"></i><span title="${esc(h.hex)}">${esc(h.name)}</span>${stock(h.cantidad)}</div>`).join('') || '<span class="muted">Sin hojas</span>';
   const m = $('mode'); m.textContent = S.mirror ? 'Inv.' : 'Normal'; m.classList.toggle('inv', S.mirror);
   drawWheel(); renderAn();
 }
@@ -249,26 +188,22 @@ $('pal').onclick = e => { const b = e.target.closest('.sw'); if (b) setColor(S.h
 $('hex').oninput = e => { if (/^#[0-9a-f]{6}$/i.test(e.target.value)) setColor(e.target.value); };
 $('hex').onblur = ui;
 document.querySelectorAll('#tools button').forEach(b => b.onclick = () => { S.tool = b.dataset.t; ui(); });
-$('hlist').onclick = e => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.e != null) hojaForm(+b.dataset.e); if (b.dataset.d != null) { if (confirm('¿Borrar la hoja "' + S.hojas[b.dataset.d].name + '"?')) { S.hojas.splice(b.dataset.d, 1); hojasChanged(); } } };
-$('hEdit').onclick = () => { S.editHojas = !S.editHojas; ui(); };
-$('hAdd').onclick = () => hojaForm(-1);
 $('btnAn').onclick = () => { $('an').hidden = !$('an').hidden; $('btnAn').classList.toggle('on', !$('an').hidden); renderAn(); };
 $('undo').onclick = undo; $('redo').onclick = redo;
-for (const [a, b] of [['zm', -1], ['zp', 1], ['zm2', -1], ['zp2', 1]]) $(a).onclick = () => setZoom(S.zoom * (b > 0 ? 1.25 : 0.8));
-$('zf').onclick = $('zf2').onclick = fit;
+$('zm').onclick = () => setZoom(S.zoom * 0.8); $('zp').onclick = () => setZoom(S.zoom * 1.25); $('zf').onclick = fit;
 $('zin').onchange = e => { const v = parseFloat(e.target.value); if (v > 0) setZoom(v / 100); else ui(); };
 $('mode').onclick = () => { const s = cellPx(), u = (sc.scrollLeft + sc.clientWidth / 2 - R * s) / s, v = (sc.scrollTop + sc.clientHeight / 2 - R * s) / s; S.mirror = !S.mirror; centerU(-u, v); ui(); redraw(); };
 document.addEventListener('keydown', e => {
-  if (e.target.tagName === 'INPUT') return;
+  if (e.key === 'Escape') closeM();
+  if (e.target.tagName === 'INPUT' || !M.hidden) return;
   if (e.ctrlKey && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); }
   if (e.ctrlKey && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); }
-  if (e.key === 'Escape') closeM();
 });
  
 /* ---------- Menús ---------- */
 document.querySelectorAll('.mbtn').forEach(b => b.onclick = e => { e.stopPropagation(); const m = b.parentElement, o = m.classList.contains('open'); document.querySelectorAll('.menu').forEach(x => x.classList.remove('open')); if (!o) m.classList.add('open'); });
 document.addEventListener('click', () => document.querySelectorAll('.menu').forEach(x => x.classList.remove('open')));
-const ACT = { new: nuevo, close: nuevo, open: openModal, save: guardar, saveas: saveAsModal, png: () => exportImg('png'), jpg: () => exportImg('jpg'), cub: () => download(S.name || 'NuevoLienzo', toCub()), undo, redo,
+const ACT = { new: nuevo, open: openModal, save: guardar, saveas: guardarComo, png: () => exportImg('png'), jpg: () => exportImg('jpg'), cub: () => download(S.name || 'NuevoLienzo', toCub()), undo, redo,
   exit: () => { if (!S.dirty || confirm('Hay cambios sin guardar. ¿Salir de todos modos?')) { window.close(); document.body.innerHTML = '<p style="padding:30px">Puedes cerrar esta pestaña.</p>'; } } };
 document.querySelectorAll('.drop button[data-a]').forEach(b => b.onclick = () => ACT[b.dataset.a]());
  
@@ -278,56 +213,49 @@ function modal(html, cls = '') { M.innerHTML = `<div class="box ${cls}"><button 
 function closeM() { M.hidden = true; M.innerHTML = ''; }
 M.addEventListener('mousedown', e => { if (e.target === M) closeM(); });
  
-$('palAll').onclick = palModal;
-function palModal() {
-  modal(`<div class="pgrid">${S.hojas.map((p, i) => `<button class="sw" data-i="${i}" style="background:${p.hex}" title="${esc(p.name)}" draggable="true"></button>`).join('')}</div><p class="hint">Arrastra un color para cambiar su orden.</p><button class="plus" id="pplus" title="Agregar hoja">+</button>`);
-  const grid = M.querySelector('.pgrid'); let from = null;
-  grid.ondragstart = e => { const b = e.target.closest('.sw'); if (!b) return; from = +b.dataset.i; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(from)); b.style.opacity = .4; };
-  grid.ondragend = e => { const b = e.target.closest('.sw'); if (b) b.style.opacity = ''; };
-  grid.ondragover = e => { if (from !== null && e.target.closest('.sw')) e.preventDefault(); };
-  grid.ondrop = e => {
-    const b = e.target.closest('.sw'); if (!b || from === null) return; e.preventDefault();
-    const to = +b.dataset.i; if (to !== from) { const [m] = S.hojas.splice(from, 1); S.hojas.splice(to, 0, m); hojasChanged(); palModal(); }   // paleta y hojas son la misma lista
-    from = null;
-  };
-  M.querySelector('.pgrid').onclick = e => { const b = e.target.closest('.sw'); if (b) { setColor(S.hojas[b.dataset.i].hex); closeM(); } };
-  $('pplus').onclick = () => hojaForm(-1);   // paleta y hojas son la misma lista
-}
-function hojaForm(i) {
-  const h = S.hojas[i] || { name: '', hex: S.color };
-  modal(`<h3 style="margin:0 0 12px">${i < 0 ? 'Agregar hoja' : 'Editar hoja'}</h3><div class="crow"><input type="color" id="hc" value="${h.hex}"><input class="fld" id="hn" placeholder="Nombre" value="${esc(h.name)}" style="margin:0"></div><div class="err" id="er"></div><div class="acts"><button class="pri" id="ok">Guardar</button><button id="no">Cancelar</button></div>`, 'narrow');
-  $('no').onclick = closeM;
-  $('ok').onclick = () => { const name = $('hn').value.trim(); if (!name) { $('er').textContent = 'Escribe un nombre para la hoja.'; return; }
-    const o = { name, hex: $('hc').value.toLowerCase() }; if (i < 0) S.hojas.push(o); else S.hojas[i] = o; hojasChanged(); closeM(); };
-}
 async function openModal() {
   let list; try { list = await listDrawings(); } catch (e) { return fail(e); }
-  modal(`<div class="gal">${list.map(d => `<button data-id="${d.id}">${d.thumb ? `<img src="${d.thumb}" alt="">` : '<div class="noimg"></div>'}${esc(d.name)}</button>`).join('') || '<p style="grid-column:1/-1">Aún no hay dibujos guardados.</p>'}</div><div class="acts"><button id="of">Abrir archivo .cub…</button></div>`);
-  M.querySelector('.gal').onclick = async e => { const b = e.target.closest('button'); if (!b) return; if (S.dirty && !confirm('Hay cambios sin guardar. ¿Abrir de todos modos?')) return; let d; try { d = await loadDrawing(b.dataset.id); } catch (er) { return fail(er); } if (d) { fromCub(d, b.dataset.id); closeM(); } };
+  modal(`<div class="gal">${list.map(d => `<div data-id="${d.id}"><button data-a="abrir">${d.thumb ? `<img src="${d.thumb}" alt="">` : '<div class="noimg"></div>'}${esc(d.name)}</button><div class="gacts"><button class="small" data-a="borrar">Borrar</button></div></div>`).join('') || '<p style="grid-column:1/-1">Aún no hay dibujos guardados.</p>'}</div><div class="acts"><button id="of">Abrir archivo .cub…</button></div>`);
+  M.querySelector('.gal').onclick = async e => {
+    const b = e.target.closest('button'); if (!b) return; const id = b.closest('[data-id]').dataset.id;
+    if (b.dataset.a === 'borrar') return borrarGuardado(id, list.find(x => x.id === id).name);
+    if (S.dirty && !confirm('Hay cambios sin guardar. ¿Abrir de todos modos?')) return;
+    let d; try { d = await loadDrawing(id); } catch (er) { return fail(er); }
+    fromCub(d, id); closeM();
+  };
   $('of').onclick = () => $('file').click();
 }
 $('file').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; try { fromCub(JSON.parse(await f.text()), null, f.name.replace(/\.cub$/i, '')); closeM(); } catch { alert('No se pudo leer el archivo .cub.'); } };
-function saveAsModal() {
-  const sug = analyze().g, d2 = S.prices ? S.prices.p2 : sug.p2.venta, d3 = S.prices ? S.prices.p3 : sug.p3.venta;   // por defecto: precio de venta sugerido
-  modal(`<input class="fld" id="sn" placeholder="Nombre" value="${esc(S.name || '')}"><div style="font:12px var(--mono);margin-bottom:6px">Precios *</div><div class="two"><label>2x2 cm<input class="fld" id="s2" inputmode="decimal" placeholder="10.00" value="${d2}"></label><label>3x3 cm<input class="fld" id="s3" inputmode="decimal" placeholder="10.00" value="${d3}"></label></div><div class="err" id="er"></div><div class="acts"><button class="pri" id="ok">Guardar</button><button id="no">Cancelar</button></div>`, 'narrow');
+async function borrarGuardado(id, name) {
+  if (!confirm(`¿Borrar el dibujo "${name}"? No se puede deshacer. Sus pedidos se conservan.`)) return;
+  try { await borrarDibujo(id); } catch (e) { return fail(e); }
+  if (S.id === id) { S.id = null; S.dirty = true; ui(); }   // sigue en el lienzo, pero ya sin registro: Guardar crearía uno nuevo
+  await openModal();
+}
+// Pide nombre y precios y guarda en el registro `id` (null = registro nuevo).
+function saveModal(titulo, id, nombre) {
+  const sug = analyze().g, { p2: d2 = null, p3: d3 = null } = S.prices || {};
+  modal(`<h3>${titulo}</h3><input class="fld" id="sn" placeholder="Nombre" value="${esc(nombre || '')}"><div class="lb">Precios *</div><div class="two"><label class="lb">2x2 cm<input class="fld" id="s2" inputmode="decimal" placeholder="10.00" value="${d2 ?? sug.p2.venta}"></label><label class="lb">3x3 cm<input class="fld" id="s3" inputmode="decimal" placeholder="10.00" value="${d3 ?? sug.p3.venta}"></label></div><div class="err" id="er"></div><div class="acts"><button class="pri" id="ok">Guardar</button><button id="no">Cancelar</button></div>`, 'narrow');
   $('no').onclick = closeM;
   $('ok').onclick = async () => {
     const name = $('sn').value.trim().replace(/\.cub$/i, ''), p2 = parseFloat($('s2').value), p3 = parseFloat($('s3').value);
     if (!name) return void ($('er').textContent = 'Escribe un nombre.');
     if (!(p2 >= 0) || !(p3 >= 0)) return void ($('er').textContent = 'Escribe los precios de 2x2 y 3x3 (números).');
-    S.name = name; S.prices = { p2, p3 }; closeM(); await doSave();
+    const ok = $('ok'); ok.disabled = true;
+    if (await doSave(id, name, { p2, p3 })) closeM(); else ok.disabled = false;
   };
 }
- 
+
 /* ---------- Archivo .cub ---------- */
-function toCub() {
+function toCub(name = S.name, prices = S.prices) {
   const b = bounds();
-  return { version: 1, name: S.name, prices: S.prices, canvas: { width: b ? b.x1 - b.x0 + 1 : 0, height: b ? b.y1 - b.y0 + 1 : 0 },
+  return { version: 1, name, prices, canvas: { width: b ? b.x1 - b.x0 + 1 : 0, height: b ? b.y1 - b.y0 + 1 : 0 },
     cells: [...S.cells].map(([k, color]) => { const [x, y] = k.split(',').map(Number); return { x, y, color }; }) };   // el .cub guarda SOLO el dibujo; las hojas viven aparte (inventario del usuario)
 }
+const cellsOf = d => new Map(d.cells.filter(c => /^#[0-9a-f]{6}$/i.test(c.color)).map(c => [K(c.x | 0, c.y | 0), c.color.toLowerCase()]));
 function fromCub(d, id = null, fallbackName = null) {
   if (!d || d.version !== 1 || !Array.isArray(d.cells)) { alert('Archivo .cub no válido (versión no compatible).'); return; }
-  S.cells = new Map(d.cells.filter(c => /^#[0-9a-f]{6}$/i.test(c.color)).map(c => [K(c.x | 0, c.y | 0), c.color.toLowerCase()]));
+  S.cells = cellsOf(d); S.lienzo = {};
   S.name = d.name || fallbackName; S.prices = d.prices || null; S.id = id; S.undo = []; S.redo = []; S.dirty = false;
   recalc(); ui(); fit();
 }
@@ -343,19 +271,58 @@ function exportImg(t) {
   const c = render(40, t === 'jpg' ? '#ffffff' : null); if (!c) return alert('Dibuja algo antes de exportar.');
   c.toBlob(bl => { const a = document.createElement('a'); a.href = URL.createObjectURL(bl); a.download = (S.name || 'NuevoLienzo') + '.' + t; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }, t === 'jpg' ? 'image/jpeg' : 'image/png', .92);
 }
-async function doSave() {
-  const data = toCub(), c = render(Math.max(4, Math.floor(160 / Math.max(data.canvas.width, data.canvas.height, 1))), '#ffffff');
-  try { S.id = await saveDrawing(S.name, data, c ? c.toDataURL('image/png') : null); } catch (e) { return fail(e); }
-  download(S.name, data); S.dirty = false; ui();
+let guardando = false, cola = Promise.resolve();
+const enCola = fn => { const r = cola.then(fn); cola = r.catch(() => {}); return r; };   // una escritura de dibujos a la vez, en orden
+async function doSave(id, name, prices) {           // S solo cambia si la base de datos confirma; devuelve si se guardó
+  if (guardando) return false; guardando = true;
+  const { lienzo, dirty: sucio, name: n0, prices: p0 } = S, data = toCub(name, prices), c = render(Math.max(4, Math.floor(160 / Math.max(data.canvas.width, data.canvas.height, 1))), '#ffffff');
+  S.dirty = false;                                  // lo que se pinte mientras guarda vuelve a marcar cambios
+  try {
+    const nuevoId = await enCola(() => saveDrawing(id, name, data, c ? c.toDataURL('image/png') : null));
+    if (S.lienzo === lienzo) Object.assign(S, { id: nuevoId, name: S.name === n0 ? name : S.name, prices: S.prices === p0 ? prices : S.prices });   // respeta lo editado mientras guardaba
+    return true;
+  } catch (e) { if (S.lienzo === lienzo) S.dirty = S.dirty || sucio; fail(e); return false; } finally { guardando = false; ui(); }
 }
-function guardar() { if (!S.name || !S.prices) saveAsModal(); else doSave(); }
+// Guardar: crea el registro la primera vez y después lo actualiza.
+function guardar() { if (!S.name || !S.prices || S.prices.p2 == null || S.prices.p3 == null) saveModal('Guardar', S.id, S.name); else doSave(S.id, S.name, S.prices); }
+// Guardar como: siempre crea otro registro; el original queda como estaba.
+function guardarComo() { saveModal('Guardar como', null, S.id ? S.name + ' (copia)' : S.name); }
+
+/* ---------- Nombre y precios editables en el encabezado ---------- */
+// En un dibujo guardado se guarda al momento, sin incluir los cuadros pendientes; si aún no se guarda, queda para Guardar.
+async function cambiarDatos(cambio) {
+  Object.assign(S, cambio); const { id, name, prices, lienzo } = S;
+  if (!id) { S.dirty = true; return ui(); }
+  ui();
+  try { await enCola(async () => { await currentUser(); const d = await loadDrawing(id); await editarDibujo(id, { name, data: { ...d, name, prices } }); }); }
+  catch (e) { if (S.lienzo === lienzo) { S.dirty = true; ui(); } fail(e); }      // el cambio sigue en pantalla: Guardar lo reintenta
+}
+// Al hacer clic, el botón se vuelve un campo. Enter o salir confirma; Escape cancela. `leer` devuelve null si el texto no es válido.
+function editable(b, valor, leer, error, aplicar) {
+  b.onclick = () => {
+    const i = document.createElement('input'); i.className = 'edin'; i.value = valor(); i.setAttribute('aria-label', b.title); i.size = Math.max(6, i.value.length + 2);
+    b.hidden = true; b.after(i); i.focus(); i.select(); let fin = false;
+    const cerrar = v => { if (fin) return; fin = true; i.remove(); b.hidden = false; if (v !== null && String(v) !== String(valor())) aplicar(v); };
+    i.oninput = () => i.setCustomValidity('');
+    i.onblur = () => cerrar(leer(i.value.trim()));
+    i.onkeydown = e => {
+      if (e.key === 'Escape') cerrar(null);
+      if (e.key === 'Enter') { const v = leer(i.value.trim()); if (v === null) { i.setCustomValidity(error); i.reportValidity(); } else cerrar(v); }
+    };
+  };
+}
+editable($('fname'), () => S.name || '', t => t.replace(/\.cub$/i, '').trim() || null, 'Escribe un nombre.', name => cambiarDatos({ name }));
+for (const p of ['p2', 'p3']) editable($(p), () => (S.prices && S.prices[p]) ?? '', t => /^\d+(\.\d{1,2})?$/.test(t) ? +t : null, 'Escribe un precio, por ejemplo 10.50.', v => cambiarDatos({ prices: { p2: null, p3: null, ...S.prices, [p]: v } }));
 function nuevo() {
   if (S.dirty && !confirm('Hay cambios sin guardar. ¿Continuar?')) return;
-  Object.assign(S, { cells: new Map(), name: null, id: null, prices: null, dirty: false, undo: [], redo: [] });
+  Object.assign(S, { lienzo: {}, cells: new Map(), name: null, id: null, prices: null, dirty: false, undo: [], redo: [] });
   recalc(); ui(); setZoom(0.1666); centerCell(0, 0); redraw();
 }
  
 /* ---------- Inicio ---------- */
 { const lh = localHojas(); if (lh) S.hojas = lh; }
-recalc(); sizeSpacer(); centerCell(0, 0); setColor('#ffffff'); ui(); redraw();
-requestAnimationFrame(() => { centerCell(0, 0); redraw(); });
+window.addEventListener('DOMContentLoaded', () => {   // espera a ventas.js
+  recalc(); sizeSpacer(); centerCell(0, 0); setColor('#ffffff'); redraw();
+  if (sb) sb.auth.onAuthStateChange(() => setTimeout(() => pullHojas().catch(fail), 0));
+  requestAnimationFrame(() => { centerCell(0, 0); redraw(); });
+});

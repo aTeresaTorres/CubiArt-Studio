@@ -1,0 +1,65 @@
+'use strict';
+/* ============ CUBI ART · Datos (Supabase) ============ */
+const SUPABASE_URL = 'https://ejltetirczsegknskbro.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_-YN86m4b2vQ91IRRApX1BA_ykzNNAnU';
+const sb = window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
+
+// Códigos de "falta una tabla, columna o función": el esquema SQL no está al día.
+const ESQUEMA_VIEJO = ['42703', '42P01', '42883', 'PGRST202', 'PGRST204', 'PGRST205'];
+function fail(e) {
+  if (e && e.silent) return;
+  if (e && ESQUEMA_VIEJO.includes(e.code)) return alert('La base de datos no está actualizada. Ejecuta supabase-schema.sql en el editor SQL de Supabase y recarga la página.');
+  alert('Error con la base de datos: ' + ((e && e.message) || e));
+}
+
+async function currentUser() {
+  if (!sb) throw new Error('no hay conexión. Revisa tu internet y recarga la página.');
+  const { data: { user } } = await sb.auth.getUser();
+  if (user) return user;
+  const email = prompt('Escribe tu correo para iniciar sesión (te llegará un enlace):');
+  if (!email) throw { silent: true };
+  const { error } = await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.href.split('#')[0] } });
+  if (error) throw error;
+  alert('Te enviamos un enlace al correo. Ábrelo, vuelve a esta página e intenta de nuevo.');
+  throw { silent: true };
+}
+async function db(consulta) { const { data, error } = await consulta; if (error) throw error; return data; }
+
+/* ---------- Dibujos ---------- */
+// Con id actualiza ese registro; sin id crea uno nuevo. Devuelve el id.
+async function saveDrawing(id, name, data, thumb) {
+  const user = await currentUser();
+  const q = id ? sb.from('drawings').update({ name, data, thumb }).eq('id', id)
+               : sb.from('drawings').insert({ user_id: user.id, name, data, thumb });
+  return (await db(q.select('id').single())).id;
+}
+async function loadDrawing(id) { return (await db(sb.from('drawings').select('data').eq('id', id).single())).data; }
+async function listDrawings() { await currentUser(); return db(sb.from('drawings').select('id,name,thumb').order('updated_at', { ascending: false })); }
+const editarDibujo = (id, cambios) => db(sb.from('drawings').update(cambios).eq('id', id).select('id').single());
+const borrarDibujo = id => db(sb.from('drawings').delete().eq('id', id));
+
+/* ---------- Inventario de hojas (= paleta) ---------- */
+// localStorage solo guarda una copia para mostrar la paleta sin sesión; la fuente real es la tabla `hojas`.
+const LSH = 'cubiart.hojas';
+const localHojas = () => { try { const l = JSON.parse(localStorage.getItem(LSH)); return Array.isArray(l) && l.length ? l : null; } catch { return null; } };
+
+const leerHojas = () => db(sb.from('hojas').select('id,name,hex,cantidad').order('position'));
+let bajando = null;                                // evita que dos lecturas simultáneas siembren la paleta dos veces
+function pullHojas() { return bajando || (bajando = bajarHojas().finally(() => { bajando = null; })); }
+async function bajarHojas() {
+  if (!sb) return; const { data: { user } } = await sb.auth.getUser(); if (!user) return;
+  let l = await leerHojas();
+  if (!l.length && S.hojas.length) {               // primera vez: sube la paleta con 0 hojas de cada color
+    await db(sb.from('hojas').insert(S.hojas.map((h, i) => ({ user_id: user.id, name: h.name, hex: h.hex, position: i }))));
+    l = await leerHojas();
+  }
+  S.hojas = l; localStorage.setItem(LSH, JSON.stringify(l)); ui();
+}
+const editarHoja = (id, cambios) => db(sb.from('hojas').update(cambios).eq('id', id).select('id').single());
+const borrarHoja = id => db(sb.from('hojas').delete().eq('id', id));
+
+/* ---------- Compras, pedidos y contabilidad ---------- */
+const listCompras = () => db(sb.from('compras').select('id,hoja_name,hex,cantidad,costo,fecha').order('fecha', { ascending: false }).order('created_at', { ascending: false }));
+const listPedidos = () => db(sb.from('pedidos').select('id,diseno,tamano,precio,costo,hojas,fecha').order('fecha', { ascending: false }).order('created_at', { ascending: false }));
+// Lo que mueve inventario y dinero a la vez va en funciones SQL: se aplica completo o no se aplica.
+const rpc = (nombre, args) => db(sb.rpc(nombre, args));
