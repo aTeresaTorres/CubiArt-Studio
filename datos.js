@@ -44,16 +44,38 @@ const LSH = 'cubiart.hojas';
 const localHojas = () => { try { const l = JSON.parse(localStorage.getItem(LSH)); return Array.isArray(l) && l.length ? l : null; } catch { return null; } };
 
 const leerHojas = () => db(sb.from('hojas').select('id,name,hex,cantidad').order('position'));
-let bajando = null;                                // evita que dos lecturas simultáneas siembren la paleta dos veces
-function pullHojas() { return bajando || (bajando = bajarHojas().finally(() => { bajando = null; })); }
+let turno = Promise.resolve();                     // una lectura a la vez: gana la última y la paleta no se siembra dos veces
+const enTurno = fn => { const r = turno.then(fn); turno = r.catch(() => {}); return r; };
+const pullHojas = () => enTurno(bajarHojas), pullSesion = () => enTurno(bajarSesion);
+
+// Rol de la sesión: 'admin' (está en la tabla `admins`), 'cliente' (cualquier otra cuenta) o null (sin sesión).
+// Aquí solo decide qué se muestra; quien protege los datos del negocio son las políticas de Supabase.
+async function bajarSesion() {
+  const { data: { session } } = await sb.auth.getSession();
+  const rol = !session ? null : (await db(sb.from('admins').select('user_id'))).length ? 'admin' : 'cliente';
+  if (S.rol === 'admin' && rol !== 'admin') closeM();
+  S.rol = rol; ui();
+  try { const [t] = await rpc('tarifa'); S.tarifa = { costo: t.costo_hoja, venta: t.venta_hoja }; ui(); } catch (e) { if (rol) throw e; }
+  try { await bajarHojas(); } catch (e) { if (rol) throw e; }      // sin sesión basta la paleta de respaldo
+}
 async function bajarHojas() {
-  if (!sb) return; const { data: { user } } = await sb.auth.getUser(); if (!user) return;
-  let l = await leerHojas();
-  if (!l.length && S.hojas.length) {               // primera vez: sube la paleta con 0 hojas de cada color
-    await db(sb.from('hojas').insert(S.hojas.map((h, i) => ({ user_id: user.id, name: h.name, hex: h.hex, position: i }))));
+  if (!sb) return; let l;
+  if (S.rol === 'admin') {
     l = await leerHojas();
+    if (!l.length && S.hojas.length) {             // primera vez: sube la paleta con 0 hojas de cada color
+      const user = await currentUser();
+      await db(sb.from('hojas').insert(S.hojas.map((h, i) => ({ user_id: user.id, name: h.name, hex: h.hex, position: i }))));
+      l = await leerHojas();
+    }
+  } else {                                         // los demás usan los colores del negocio, sin cantidades
+    l = await rpc('paleta'); if (!l.length) l = S.hojas.map(({ name, hex }) => ({ name, hex }));
   }
-  S.hojas = l; localStorage.setItem(LSH, JSON.stringify(l)); ui();
+  S.hojas = l; localStorage.setItem(LSH, JSON.stringify(l.map(({ name, hex }) => ({ name, hex })))); ui();
+}
+async function cerrarSesion() {
+  if (S.dirty && !confirm('Hay cambios sin guardar. ¿Cerrar sesión de todos modos?')) return;
+  const { error } = await sb.auth.signOut(); if (error) return fail(error);
+  location.reload();
 }
 const editarHoja = (id, cambios) => db(sb.from('hojas').update(cambios).eq('id', id).select('id').single());
 const borrarHoja = id => db(sb.from('hojas').delete().eq('id', id));
@@ -63,3 +85,4 @@ const listCompras = () => db(sb.from('compras').select('id,hoja_name,hex,cantida
 const listPedidos = () => db(sb.from('pedidos').select('id,diseno,tamano,precio,costo,hojas,fecha').order('fecha', { ascending: false }).order('created_at', { ascending: false }));
 // Lo que mueve inventario y dinero a la vez va en funciones SQL: se aplica completo o no se aplica.
 const rpc = (nombre, args) => db(sb.rpc(nombre, args));
+const guardarTarifa = (costo_hoja, venta_hoja) => db(sb.from('ajustes').update({ costo_hoja, venta_hoja }).eq('unico', true).select('unico').single());

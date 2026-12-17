@@ -11,7 +11,10 @@ const DEF_HOJAS = [['Rojas', '#ff0000'], ['Naranjas', '#ff8c00'], ['Amarillas', 
   ['Rosas fuertes', '#ff5c8a'], ['Rosas', '#ff94a5'], ['Duraznos', '#ffcba4'], ['Naranjas oscuras', '#cc5a00'], ['Cafés', '#9a5513'], ['Azules claras', '#a8ecff'], ['Grises', '#c8c8c8']];
  
 const S = {
-  cells: new Map(), enabled: new Set(), color: '#ffffff', tool: 'paint', zoom: 0.1666, mirror: false,
+  capas: [new Map()], capa: 0, ver3d: false, rol: null,
+  tarifa: { costo: null, venta: null },                      // $ por hoja; viene de la tabla `ajustes` (el costo solo lo recibe el admin)
+  get cells() { return this.capas[this.capa]; },             // cuadros de la capa activa
+  enabled: new Set(), color: '#ffffff', tool: 'paint', zoom: 0.1666, mirror: false,
   lienzo: {},                       // identidad del lienzo abierto: cambia al abrir otro o crear uno nuevo
   name: null, id: null, prices: null, dirty: false, undo: [], redo: [],
   hojas: DEF_HOJAS.map(([name, hex]) => ({ name, hex })),
@@ -28,9 +31,10 @@ const colOf = u => S.mirror ? Math.floor(-u) : Math.floor(u);
 function recalc() {
   S.enabled = new Set([K(0, 0)]);                      // celda inicial siempre habilitada
   for (const k of S.cells.keys()) { const [x, y] = k.split(',').map(Number); for (const [dx, dy] of DIRS) S.enabled.add(K(x + dx, y + dy)); }
+  for (const m of [S.capas[S.capa - 1], S.capas[S.capa + 1]]) if (m) for (const k of m.keys()) S.enabled.add(k);   // también se une a la capa vecina
 }
-const snap = () => [...S.cells];
-function restore(a) { S.cells = new Map(a); recalc(); }
+const snap = () => ({ capa: S.capa, capas: S.capas.map(m => [...m]) });
+function restore(a) { S.capas = a.capas.map(m => new Map(m)); S.capa = a.capa; recalc(); }
 function changed() { S.dirty = true; recalc(); ui(); redraw(); }
  
 function sizeSpacer() { sp.style.width = sp.style.height = 2 * R * cellPx() + 'px'; }
@@ -43,8 +47,8 @@ function setZoom(z, mx = sc.clientWidth / 2, my = sc.clientHeight / 2) {
   sc.scrollLeft = R * s + u * s - mx; sc.scrollTop = R * s + v * s - my; ui(); redraw();
 }
 function bounds() {
-  if (!S.cells.size) return null; let a = 1e9, b = 1e9, c = -1e9, d = -1e9;
-  for (const k of S.cells.keys()) { const [x, y] = k.split(',').map(Number); a = Math.min(a, x); b = Math.min(b, y); c = Math.max(c, x); d = Math.max(d, y); }
+  if (!S.capas.some(m => m.size)) return null; let a = 1e9, b = 1e9, c = -1e9, d = -1e9;
+  for (const m of S.capas) for (const k of m.keys()) { const [x, y] = k.split(',').map(Number); a = Math.min(a, x); b = Math.min(b, y); c = Math.max(c, x); d = Math.max(d, y); }
   return { x0: a, y0: b, x1: c, y1: d };
 }
 function fit() {
@@ -56,12 +60,14 @@ function fit() {
  
 /* ---------- Dibujo ---------- */
 let raf = 0;
-function redraw() { if (!raf) raf = requestAnimationFrame(() => { raf = 0; draw(); drawMini(); }); }
+function redraw() { if (!raf) raf = requestAnimationFrame(() => { raf = 0; if (S.ver3d) draw3d(); else draw(); drawMini(); }); }
 function draw() {
   const w = cv.width = sc.clientWidth, h = cv.height = sc.clientHeight, s = cellPx(), sl = sc.scrollLeft, st = sc.scrollTop, o = R * s;
   const T = 40, ox = -(sl % T), oy = -(st % T), ix = Math.floor(sl / T), iy = Math.floor(st / T);
   for (let y = oy, j = 0; y < h; y += T, j++) for (let x = ox, i = 0; x < w; x += T, i++) { ctx.fillStyle = (i + j + ix + iy) % 2 ? '#dadada' : '#e4e4e4'; ctx.fillRect(x, y, T, T); }
   const rect = k => { const [cx, cy] = k.split(',').map(Number); return [o + ux(cx) * s - sl, o + cy * s - st]; };
+  const guia = S.capas[S.capa - 1] || S.capas[S.capa + 1];        // capa vecina en transparente, como referencia
+  if (guia) { ctx.globalAlpha = .35; ctx.strokeStyle = '#0b1e2d'; ctx.lineWidth = 1; for (const [k, c] of guia) { const [x, y] = rect(k); if (x > w || y > h || x < -s || y < -s) continue; ctx.fillStyle = c; ctx.fillRect(x, y, s, s); ctx.strokeRect(x, y, s, s); } ctx.globalAlpha = 1; }
   ctx.setLineDash([6, 4]); ctx.strokeStyle = '#8a8a8a'; ctx.lineWidth = 1.5;
   for (const k of S.enabled) { if (S.cells.has(k)) continue; const [x, y] = rect(k); if (x > w || y > h || x < -s || y < -s) continue; ctx.strokeRect(x + .75, y + .75, s - 1.5, s - 1.5); }
   ctx.setLineDash([]); ctx.strokeStyle = '#0b1e2d'; ctx.lineWidth = Math.max(1, Math.min(2.5, s / 16));
@@ -91,6 +97,7 @@ function mark() { if (!stroke.changed) { S.undo.push(stroke.before); S.redo = []
 function apply(e, first) {
   const [cx, cy] = cellAt(e), k = K(cx, cy); if (k === lastKey) return; lastKey = k;
   if (stroke.btn === 2 || S.tool === 'erase') { if (S.cells.delete(k)) mark(); return; }
+  if (S.tool === 'pick') { if (first && S.cells.has(k)) setColor(S.cells.get(k)); return; }
   if (S.tool === 'bucket' && S.cells.has(k)) { if (first) bucket(k); return; }
   if (!S.enabled.has(k) && !S.cells.has(k)) return;
   if (S.cells.get(k) === S.color) return;
@@ -124,30 +131,36 @@ function undo() { if (!S.undo.length) return; S.redo.push(snap()); restore(S.und
 function redo() { if (!S.redo.length) return; S.undo.push(snap()); restore(S.redo.pop()); changed(); }
  
 /* ---------- Análisis ---------- */
-function analyze(cells = S.cells) {
+// REGLA: 6 papelitos por cubo y +1 por cada una de sus 6 caras sin vecino (cuentan las capas de atrás y de adelante).
+// Con una sola capa da lo mismo que la regla original: 8 por cuadro (6 + frente + atrás) y +1 por lado descubierto.
+function analyze(capas = S.capas) {
   const per = new Map();
-  for (const [k, c] of cells) {
+  capas.forEach((cells, z) => { for (const [k, c] of cells) {
     const [x, y] = k.split(',').map(Number), o = per.get(c) || { hex: c, cuadros: 0, bordes: 0 }; o.cuadros++;
     for (const [dx, dy] of DIRS) if (!cells.has(K(x + dx, y + dy))) o.bordes++;   // lado descubierto = +1 papelito (del color de esta celda)
+    for (const v of [capas[z - 1], capas[z + 1]]) if (!v || !v.has(k)) o.bordes++;
     per.set(c, o);
-  }
-  const fin = o => { o.pc = o.cuadros * 8; o.total = o.pc + o.bordes; o.h2 = Math.ceil(o.total / 84); o.h3 = Math.ceil(o.total / 36); return o; };
+  } });
+  const fin = o => { o.pc = o.cuadros * 6; o.total = o.pc + o.bordes; o.h2 = Math.ceil(o.total / 84); o.h3 = Math.ceil(o.total / 36); return o; };
   const g = { cuadros: 0, bordes: 0 };
   const colors = [...per.values()].map(o => { g.cuadros += o.cuadros; g.bordes += o.bordes; return fin(o); });
   fin(g);
   for (const c of colors) { const h = S.hojas.find(x => x.hex.toLowerCase() === c.hex.toLowerCase()); c.hoja = h; c.label = h ? h.name : 'Sin hoja asignada (' + c.hex + ')'; }
-  const price = n => ({ gasto: n * 4, venta: n * 20 });
-  // REGLA VENTA: se siguió la fórmula escrita (hojas * 20)
+  const t = S.tarifa, por = (n, v) => v == null ? null : Math.round(n * v * 100) / 100;
+  const price = n => ({ gasto: por(n, t.costo), venta: por(n, t.venta) });
+  // REGLA PRECIOS: hojas × costo por hoja (gasto) y hojas × venta por hoja; ambos se configuran en Ajustes del negocio.
   g.p2 = price(g.h2); g.p3 = price(g.h3);
   return { g, colors };
 }
+const pesos = v => v == null ? '$ –' : '$' + v;
 function colHtml(n, a) {
-  const { g, colors } = a, h = g['h' + n], p = g['p' + n];
+  const { g, colors } = a, h = g['h' + n], p = g['p' + n], b = caja(), cm = i => (b ? (b[1][i] - b[0][i]) * n : 0) + ' cm';   // cada cubo mide n cm por lado
   return `<div class="col"><h4>${n}x${n} cm</h4>
-  <div class="blk"><div class="ln"><span>${g.cuadros} cuadros</span><u></u><b>${g.pc}</b></div><div class="ln"><span>Esquinas</span><u></u><b>${g.bordes}</b></div><div class="sep"></div>
+  <div class="blk"><h5>Dimensiones:</h5>${['Ancho', 'Largo', 'Profundidad'].map((t, i) => `<div class="ln"><span>${t}</span><u></u><b>${cm(i)}</b></div>`).join('')}</div>
+  ${S.rol !== 'admin' ? `<div class="blk"><h5>Precio:</h5><div class="ln"><span>Venta</span><u></u><b>${pesos(p.venta)}</b></div></div></div>` : `<div class="blk"><div class="ln"><span>${g.cuadros} cubos</span><u></u><b>${g.pc}</b></div><div class="ln"><span>Caras libres</span><u></u><b>${g.bordes}</b></div><div class="sep"></div>
   <div class="ln"><span>Papelitos:</span><u></u><b>${g.total}</b></div><div class="ln"><span>Hojas:</span><u></u><b>${h}</b></div></div>
   <div class="blk"><h5>Hojas:</h5>${colors.length ? colors.map(c => `<div class="ln"><i style="background:${c.hex}"></i><span>${esc(c.label)}</span><u></u><b>${c['h' + n]}</b></div>`).join('') : '<span class="muted">Sin cuadros</span>'}</div>
-  <div class="blk"><h5>Precios:</h5><div class="ln"><span>Gasto</span><u></u><b>$${p.gasto}</b></div><div class="ln"><span>Venta</span><u></u><b>$${p.venta}</b></div></div></div>`;
+  <div class="blk"><h5>Precios:</h5><div class="ln"><span>Gasto</span><u></u><b>${pesos(p.gasto)}</b></div><div class="ln"><span>Venta</span><u></u><b>${pesos(p.venta)}</b></div></div></div>`}`;
 }
 function renderAn() { if ($('an').hidden) return; const a = analyze(); $('an').innerHTML = colHtml(2, a) + colHtml(3, a); }
  
@@ -174,8 +187,9 @@ dragOn($('wheel'), e => {
 /* ---------- Interfaz ---------- */
 function ui() {
   $('nog').hidden = !!S.id; $('fname').textContent = (S.name || 'NuevoLienzo') + '.cub'; $('mod').hidden = !S.dirty;
+  document.querySelectorAll('.solo-admin').forEach(e => { e.hidden = S.rol !== 'admin'; }); $('ses').textContent = S.rol ? 'Cerrar sesión' : 'Iniciar sesión'; $('logo').disabled = S.rol !== 'admin';
   for (const p of ['p2', 'p3']) $(p).textContent = S.prices && S.prices[p] != null ? '$' + S.prices[p] : '$ –';
-  const z = (S.zoom * 100); $('zin').value = z.toFixed(2) + '%';
+  capasUI(); const z = (S.ver3d ? cam.zoom : S.zoom) * 100; $('zin').value = z.toFixed(2) + '%';
   $('swatch').style.background = S.color; if (document.activeElement !== $('hex')) $('hex').value = S.color;
   $('undo').disabled = !S.undo.length; $('redo').disabled = !S.redo.length;
   $('pal').innerHTML = S.hojas.map((p, i) => `<button class="sw ${p.hex === S.color ? 'sel' : ''}" data-i="${i}" style="background:${p.hex}" title="${esc(p.name)}"></button>`).join('');
@@ -190,8 +204,9 @@ $('hex').onblur = ui;
 document.querySelectorAll('#tools button').forEach(b => b.onclick = () => { S.tool = b.dataset.t; ui(); });
 $('btnAn').onclick = () => { $('an').hidden = !$('an').hidden; $('btnAn').classList.toggle('on', !$('an').hidden); renderAn(); };
 $('undo').onclick = undo; $('redo').onclick = redo;
-$('zm').onclick = () => setZoom(S.zoom * 0.8); $('zp').onclick = () => setZoom(S.zoom * 1.25); $('zf').onclick = fit;
-$('zin').onchange = e => { const v = parseFloat(e.target.value); if (v > 0) setZoom(v / 100); else ui(); };
+const zoomPor = f => S.ver3d ? zoom3d(cam.zoom * f) : setZoom(S.zoom * f);
+$('zm').onclick = () => zoomPor(0.8); $('zp').onclick = () => zoomPor(1.25); $('zf').onclick = () => { if (S.ver3d) { Object.assign(cam, CAM0); zoom3d(1); } else fit(); };
+$('zin').onchange = e => { const v = parseFloat(e.target.value); if (v > 0) (S.ver3d ? zoom3d : setZoom)(v / 100); else ui(); };
 $('mode').onclick = () => { const s = cellPx(), u = (sc.scrollLeft + sc.clientWidth / 2 - R * s) / s, v = (sc.scrollTop + sc.clientHeight / 2 - R * s) / s; S.mirror = !S.mirror; centerU(-u, v); ui(); redraw(); };
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') closeM();
@@ -203,7 +218,9 @@ document.addEventListener('keydown', e => {
 /* ---------- Menús ---------- */
 document.querySelectorAll('.mbtn').forEach(b => b.onclick = e => { e.stopPropagation(); const m = b.parentElement, o = m.classList.contains('open'); document.querySelectorAll('.menu').forEach(x => x.classList.remove('open')); if (!o) m.classList.add('open'); });
 document.addEventListener('click', () => document.querySelectorAll('.menu').forEach(x => x.classList.remove('open')));
-const ACT = { new: nuevo, open: openModal, save: guardar, saveas: guardarComo, png: () => exportImg('png'), jpg: () => exportImg('jpg'), cub: () => download(S.name || 'NuevoLienzo', toCub()), undo, redo,
+// Pide sesión y espera a saber el rol antes de seguir.
+const conRol = fn => async () => { try { await currentUser(); if (!S.rol) await pullSesion(); } catch (e) { return fail(e); } return fn(); };
+const ACT = { new: nuevo, open: openModal, save: conRol(guardar), saveas: conRol(guardarComo), ses: () => S.rol ? cerrarSesion() : conRol(() => {})(), png: () => exportImg('png'), jpg: () => exportImg('jpg'), cub: () => download(S.name || 'NuevoLienzo', toCub()), undo, redo,
   exit: () => { if (!S.dirty || confirm('Hay cambios sin guardar. ¿Salir de todos modos?')) { window.close(); document.body.innerHTML = '<p style="padding:30px">Puedes cerrar esta pestaña.</p>'; } } };
 document.querySelectorAll('.drop button[data-a]').forEach(b => b.onclick = () => ACT[b.dataset.a]());
  
@@ -232,35 +249,42 @@ async function borrarGuardado(id, name) {
   if (S.id === id) { S.id = null; S.dirty = true; ui(); }   // sigue en el lienzo, pero ya sin registro: Guardar crearía uno nuevo
   await openModal();
 }
-// Pide nombre y precios y guarda en el registro `id` (null = registro nuevo).
+// Pide nombre (y precios, solo al admin) y guarda en el registro `id` (null = registro nuevo).
 function saveModal(titulo, id, nombre) {
   const sug = analyze().g, { p2: d2 = null, p3: d3 = null } = S.prices || {};
-  modal(`<h3>${titulo}</h3><input class="fld" id="sn" placeholder="Nombre" value="${esc(nombre || '')}"><div class="lb">Precios *</div><div class="two"><label class="lb">2x2 cm<input class="fld" id="s2" inputmode="decimal" placeholder="10.00" value="${d2 ?? sug.p2.venta}"></label><label class="lb">3x3 cm<input class="fld" id="s3" inputmode="decimal" placeholder="10.00" value="${d3 ?? sug.p3.venta}"></label></div><div class="err" id="er"></div><div class="acts"><button class="pri" id="ok">Guardar</button><button id="no">Cancelar</button></div>`, 'narrow');
+  modal(`<h3>${titulo}</h3><input class="fld" id="sn" placeholder="Nombre" value="${esc(nombre || '')}">${S.rol === 'admin' ? `<div class="lb">Precios *</div><div class="two"><label class="lb">2x2 cm<input class="fld" id="s2" inputmode="decimal" placeholder="10.00" value="${d2 ?? sug.p2.venta ?? ''}"></label><label class="lb">3x3 cm<input class="fld" id="s3" inputmode="decimal" placeholder="10.00" value="${d3 ?? sug.p3.venta ?? ''}"></label></div>` : ''}<div class="err" id="er"></div><div class="acts"><button class="pri" id="ok">Guardar</button><button id="no">Cancelar</button></div>`, 'narrow');
   $('no').onclick = closeM;
   $('ok').onclick = async () => {
-    const name = $('sn').value.trim().replace(/\.cub$/i, ''), p2 = parseFloat($('s2').value), p3 = parseFloat($('s3').value);
+    const name = $('sn').value.trim().replace(/\.cub$/i, ''), admin = !!$('s2'), p2 = admin && parseFloat($('s2').value), p3 = admin && parseFloat($('s3').value);
     if (!name) return void ($('er').textContent = 'Escribe un nombre.');
-    if (!(p2 >= 0) || !(p3 >= 0)) return void ($('er').textContent = 'Escribe los precios de 2x2 y 3x3 (números).');
+    if (admin && (!(p2 >= 0) || !(p3 >= 0))) return void ($('er').textContent = 'Escribe los precios de 2x2 y 3x3 (números).');
     const ok = $('ok'); ok.disabled = true;
-    if (await doSave(id, name, { p2, p3 })) closeM(); else ok.disabled = false;
+    if (await doSave(id, name, admin ? { p2, p3 } : null)) closeM(); else ok.disabled = false;
   };
 }
 
 /* ---------- Archivo .cub ---------- */
-function toCub(name = S.name, prices = S.prices) {
-  const b = bounds();
-  return { version: 1, name, prices, canvas: { width: b ? b.x1 - b.x0 + 1 : 0, height: b ? b.y1 - b.y0 + 1 : 0 },
-    cells: [...S.cells].map(([k, color]) => { const [x, y] = k.split(',').map(Number); return { x, y, color }; }) };   // el .cub guarda SOLO el dibujo; las hojas viven aparte (inventario del usuario)
+// Versión 2: cada cuadro lleva su capa en `z` y `canvas.layers` dice cuántas hay. La versión 1 (sin capas) se abre como una sola.
+function toCub(name = S.name, prices = S.rol === 'cliente' ? null : S.prices) {   // los precios los pone el negocio
+  const b = bounds(), canvas = { width: b ? b.x1 - b.x0 + 1 : 0, height: b ? b.y1 - b.y0 + 1 : 0, layers: S.capas.length };
+  return { version: 2, name, prices, canvas,
+    cells: S.capas.flatMap((m, z) => [...m].map(([k, color]) => { const [x, y] = k.split(',').map(Number); return { x, y, z, color }; })) };   // el .cub guarda SOLO el dibujo; las hojas viven aparte (inventario del usuario)
 }
-const cellsOf = d => new Map(d.cells.filter(c => /^#[0-9a-f]{6}$/i.test(c.color)).map(c => [K(c.x | 0, c.y | 0), c.color.toLowerCase()]));
+function capasDe(d) {
+  const n = clamp((d.canvas && d.canvas.layers) | 0, 1, MAX_CAPAS), capas = Array.from({ length: n }, () => new Map());
+  for (const c of d.cells) { const m = capas[c.z | 0]; if (m && /^#[0-9a-f]{6}$/i.test(c.color)) m.set(K(c.x | 0, c.y | 0), c.color.toLowerCase()); }
+  return capas;
+}
 function fromCub(d, id = null, fallbackName = null) {
-  if (!d || d.version !== 1 || !Array.isArray(d.cells)) { alert('Archivo .cub no válido (versión no compatible).'); return; }
-  S.cells = cellsOf(d); S.lienzo = {};
+  if (!d || (d.version !== 1 && d.version !== 2) || !Array.isArray(d.cells)) { alert('Archivo .cub no válido (versión no compatible).'); return; }
+  Object.assign(S, { capas: capasDe(d), capa: 0, ver3d: false, lienzo: {} }); Object.assign(cam, CAM0);
   S.name = d.name || fallbackName; S.prices = d.prices || null; S.id = id; S.undo = []; S.redo = []; S.dirty = false;
   recalc(); ui(); fit();
 }
 function download(name, data) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })); a.download = name + '.cub'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }
-function render(px, bg) {
+// Con una capa la imagen sale de frente; con varias, o si se pasa una cámara, en 3D.
+function render(px, bg, camara = S.capas.length > 1 ? CAM0 : null) {
+  if (camara) return render3d(px, bg, camara);
   const b = bounds(); if (!b) return null; const c = document.createElement('canvas'), w = b.x1 - b.x0 + 1, h = b.y1 - b.y0 + 1; c.width = w * px; c.height = h * px; const g = c.getContext('2d');
   if (bg) { g.fillStyle = bg; g.fillRect(0, 0, c.width, c.height); }
   g.strokeStyle = '#0b1e2d'; g.lineWidth = Math.max(1, px / 16);
@@ -268,14 +292,14 @@ function render(px, bg) {
   return c;
 }
 function exportImg(t) {
-  const c = render(40, t === 'jpg' ? '#ffffff' : null); if (!c) return alert('Dibuja algo antes de exportar.');
+  const c = render(40, t === 'jpg' ? '#ffffff' : null, S.ver3d || S.capas.length > 1 ? cam : null); if (!c) return alert('Dibuja algo antes de exportar.');
   c.toBlob(bl => { const a = document.createElement('a'); a.href = URL.createObjectURL(bl); a.download = (S.name || 'NuevoLienzo') + '.' + t; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }, t === 'jpg' ? 'image/jpeg' : 'image/png', .92);
 }
 let guardando = false, cola = Promise.resolve();
 const enCola = fn => { const r = cola.then(fn); cola = r.catch(() => {}); return r; };   // una escritura de dibujos a la vez, en orden
 async function doSave(id, name, prices) {           // S solo cambia si la base de datos confirma; devuelve si se guardó
   if (guardando) return false; guardando = true;
-  const { lienzo, dirty: sucio, name: n0, prices: p0 } = S, data = toCub(name, prices), c = render(Math.max(4, Math.floor(160 / Math.max(data.canvas.width, data.canvas.height, 1))), '#ffffff');
+  const { lienzo, dirty: sucio, name: n0, prices: p0 } = S, data = toCub(name, prices), c = render(Math.max(4, Math.floor(160 / Math.max(data.canvas.width, data.canvas.height, data.canvas.layers))), '#ffffff');
   S.dirty = false;                                  // lo que se pinte mientras guarda vuelve a marcar cambios
   try {
     const nuevoId = await enCola(() => saveDrawing(id, name, data, c ? c.toDataURL('image/png') : null));
@@ -284,7 +308,10 @@ async function doSave(id, name, prices) {           // S solo cambia si la base 
   } catch (e) { if (S.lienzo === lienzo) S.dirty = S.dirty || sucio; fail(e); return false; } finally { guardando = false; ui(); }
 }
 // Guardar: crea el registro la primera vez y después lo actualiza.
-function guardar() { if (!S.name || !S.prices || S.prices.p2 == null || S.prices.p3 == null) saveModal('Guardar', S.id, S.name); else doSave(S.id, S.name, S.prices); }
+function guardar() {
+  const admin = S.rol === 'admin', faltan = admin && (!S.prices || S.prices.p2 == null || S.prices.p3 == null);
+  if (!S.name || faltan) saveModal('Guardar', S.id, S.name); else doSave(S.id, S.name, admin ? S.prices : null);
+}
 // Guardar como: siempre crea otro registro; el original queda como estaba.
 function guardarComo() { saveModal('Guardar como', null, S.id ? S.name + ' (copia)' : S.name); }
 
@@ -294,7 +321,7 @@ async function cambiarDatos(cambio) {
   Object.assign(S, cambio); const { id, name, prices, lienzo } = S;
   if (!id) { S.dirty = true; return ui(); }
   ui();
-  try { await enCola(async () => { await currentUser(); const d = await loadDrawing(id); await editarDibujo(id, { name, data: { ...d, name, prices } }); }); }
+  try { await enCola(async () => { await currentUser(); const d = await loadDrawing(id); await editarDibujo(id, { name, data: { ...d, name, prices: S.rol === 'cliente' ? null : prices } }); }); }
   catch (e) { if (S.lienzo === lienzo) { S.dirty = true; ui(); } fail(e); }      // el cambio sigue en pantalla: Guardar lo reintenta
 }
 // Al hacer clic, el botón se vuelve un campo. Enter o salir confirma; Escape cancela. `leer` devuelve null si el texto no es válido.
@@ -315,14 +342,14 @@ editable($('fname'), () => S.name || '', t => t.replace(/\.cub$/i, '').trim() ||
 for (const p of ['p2', 'p3']) editable($(p), () => (S.prices && S.prices[p]) ?? '', t => /^\d+(\.\d{1,2})?$/.test(t) ? +t : null, 'Escribe un precio, por ejemplo 10.50.', v => cambiarDatos({ prices: { p2: null, p3: null, ...S.prices, [p]: v } }));
 function nuevo() {
   if (S.dirty && !confirm('Hay cambios sin guardar. ¿Continuar?')) return;
-  Object.assign(S, { lienzo: {}, cells: new Map(), name: null, id: null, prices: null, dirty: false, undo: [], redo: [] });
-  recalc(); ui(); setZoom(0.1666); centerCell(0, 0); redraw();
+  Object.assign(S, { lienzo: {}, capas: [new Map()], capa: 0, ver3d: false, name: null, id: null, prices: null, dirty: false, undo: [], redo: [] });
+  Object.assign(cam, CAM0); recalc(); ui(); setZoom(0.1666); centerCell(0, 0); redraw();
 }
- 
+
 /* ---------- Inicio ---------- */
 { const lh = localHojas(); if (lh) S.hojas = lh; }
 window.addEventListener('DOMContentLoaded', () => {   // espera a ventas.js
   recalc(); sizeSpacer(); centerCell(0, 0); setColor('#ffffff'); redraw();
-  if (sb) sb.auth.onAuthStateChange(() => setTimeout(() => pullHojas().catch(fail), 0));
+  if (sb) sb.auth.onAuthStateChange(() => setTimeout(() => pullSesion().catch(e => { if (!S.rol) fail(e); }), 0));
   requestAnimationFrame(() => { centerCell(0, 0); redraw(); });
 });

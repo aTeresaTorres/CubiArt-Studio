@@ -14,6 +14,7 @@ const ERR_COSTO = 'Escribe cuánto costaron en total (0 si no quieres contarlo c
 // Abre una ventana que necesita sesión; si algo falla, avisa.
 const abrir = fn => async () => { try { await currentUser(); await fn(); } catch (e) { fail(e); } };
 const abrirInventario = abrir(verInventario), abrirPedidos = abrir(verPedidos);
+$('logo').onclick = () => { if (S.rol === 'admin') ajustesForm(); };
 $('btnInv').onclick = abrirInventario; $('btnPed').onclick = abrirPedidos; $('btnCon').onclick = abrir(verContabilidad);
 
 // Formulario estándar: `guardar` devuelve un texto si hay algo mal capturado.
@@ -120,14 +121,26 @@ async function pedidoForm() {
   const sel = $('pd'), tam = $('pt'), lista = $('pl'), pp = $('pp'), pc = $('pc');
   const llenar = () => {
     if (!a) return; const n = tam.value[0], sug = a.g['p' + n];
-    pp.value = (d.prices && d.prices['p' + n]) ?? sug.venta; pc.value = sug.gasto; lineas = a.colors;
+    pp.value = (d.prices && d.prices['p' + n]) ?? sug.venta ?? ''; pc.value = sug.gasto ?? ''; lineas = a.colors;
     lista.innerHTML = lineas.map(l => `<label>${chip(l.hex)}<span>${esc(l.label)}</span><small>${l.hoja ? 'hay ' + l.hoja.cantidad : 'no se descuenta'}</small><input type="number" min="0" step="1" value="${l['h' + n]}"></label>`).join('') || '<span class="muted">Sin cuadros</span>';
   };
   const cargar = async () => {
     const id = sel.value; a = null; lista.innerHTML = '<span class="muted">Cargando…</span>';
-    try { const r = await loadDrawing(id); if (id !== sel.value) return; d = r; a = analyze(cellsOf(d)); llenar(); } catch (e) { fail(e); }
+    try { const r = await loadDrawing(id); if (id !== sel.value) return; d = r; a = analyze(capasDe(d)); llenar(); } catch (e) { fail(e); }
   };
   sel.onchange = cargar; tam.onchange = llenar; await cargar();
+}
+
+/* ---------- Ajustes del negocio ---------- */
+function ajustesForm() {
+  const t = S.tarifa;
+  formulario('Ajustes del negocio', `<div class="two">${campo('Costo por hoja', `<input class="fld" id="tc" inputmode="decimal" value="${t.costo ?? ''}">`)}${campo('Venta por hoja', `<input class="fld" id="tv" inputmode="decimal" value="${t.venta ?? ''}">`)}</div>
+    <p class="nota">Con estos valores se calculan el gasto y la venta sugeridos en el análisis, al guardar y en los pedidos. No cambian precios ya guardados ni la contabilidad.</p>`,
+  async () => {
+    const costo = leerDinero('tc'), venta = leerDinero('tv');
+    if (isNaN(costo) || isNaN(venta)) return 'Escribe el costo y la venta por hoja (números).';
+    await guardarTarifa(costo, venta); S.tarifa = { costo, venta }; ui();
+  }, closeM);
 }
 
 /* ---------- Contabilidad ---------- */
