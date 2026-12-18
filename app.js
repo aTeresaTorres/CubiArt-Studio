@@ -55,7 +55,7 @@ function fit() {
   const b = bounds() || { x0: 0, y0: 0, x1: 0, y1: 0 };
   const w = b.x1 - b.x0 + 5, h = b.y1 - b.y0 + 5;
   S.zoom = clamp(Math.min(sc.clientWidth / w, sc.clientHeight / h) / BASE, 0.04, 0.5); sizeSpacer();
-  centerCell((b.x0 + b.x1) / 2 - .5, (b.y0 + b.y1) / 2 - .5); ui(); redraw();
+  centerCell((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2); ui(); redraw();
 }
  
 /* ---------- Dibujo ---------- */
