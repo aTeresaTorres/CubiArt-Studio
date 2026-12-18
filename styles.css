@@ -121,3 +121,7 @@ main{flex:1;display:flex;min-height:0}
 #clist{max-height:150px;overflow:auto;border:1px solid #bbb;margin-bottom:4px}
 #clist button{display:flex;justify-content:space-between;width:100%;border:0;border-bottom:1px solid #e4e4e4;background:#fff;padding:4px 8px}
 #clist button:hover{background:#fdeef1}#clist button.on{background:var(--pink);font-weight:600}#clist small{color:#555}
+
+.pub{display:block;font-size:12px;margin-bottom:4px;cursor:pointer}
+.estado{font:12px var(--mono);padding:2px 4px}
+.tb td.msg{max-width:260px;white-space:pre-wrap;word-break:break-word;color:#444}

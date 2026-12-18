@@ -15,7 +15,7 @@ const ERR_COSTO = 'Escribe cuánto costaron en total (0 si no quieres contarlo c
 const abrir = fn => async () => { try { await currentUser(); await fn(); } catch (e) { fail(e); } };
 const abrirInventario = abrir(verInventario), abrirPedidos = abrir(verPedidos);
 $('logo').onclick = () => { if (S.rol === 'admin') ajustesForm(); };
-$('btnInv').onclick = abrirInventario; $('btnPed').onclick = abrirPedidos; $('btnCon').onclick = abrir(verContabilidad);
+$('btnInv').onclick = abrirInventario; $('btnPed').onclick = abrirPedidos; $('btnCon').onclick = abrir(verContabilidad); $('btnSol').onclick = abrir(verSolicitudes);
 
 // Formulario estándar: `guardar` devuelve un texto si hay algo mal capturado.
 function formulario(titulo, html, guardar, volver) {
@@ -151,3 +151,21 @@ async function verContabilidad() {
   modal(`<h3>Contabilidad</h3><div class="tiles"><div>Ganancias<b>${dinero(g)}</b><small>Precio de los pedidos</small></div><div>Gastos<b>${dinero(c)}</b><small>Compras de hojas</small></div><div>Balance<b class="${g < c ? 'neg' : ''}">${dinero(g - c)}</b><small>Ganancias menos gastos</small></div></div>
   <table class="tb"><thead><tr><th>Mes</th><th class="n">Ganancias</th><th class="n">Gastos</th><th class="n">Balance</th></tr></thead><tbody>${meses.map(m => `<tr><td>${fechaMx(m.mes)}</td>${celda(m.ganancias)}${celda(m.gastos)}${celda(m.ganancias - m.gastos)}</tr>`).join('') || '<tr><td colspan="4" class="muted">Aún no hay pedidos ni compras.</td></tr>'}</tbody></table>`);
 }
+
+/* ---------- Solicitudes de la página web ---------- */
+// Llegan del formulario de la página. No hay pagos: se contacta al cliente por el medio que eligió.
+const ESTADOS = ['nueva', 'contactada', 'cerrada'];
+const MEDIO = { instagram: 'Instagram', whatsapp: 'WhatsApp', correo: 'Correo' };
+// Fecha y hora locales de cuando llegó, por ejemplo 18/12/2026 4:35 p.m. (el folio es el que ve el cliente).
+const fechaHora = t => new Date(t).toLocaleString('es-MX', { day: '2-digit', month: '2-digit', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+async function verSolicitudes() {
+  const l = await listSolicitudes();
+  modal(`<h3>Solicitudes de la página</h3><p class="hint">Pedidos y consultas que mandan los clientes. Contáctalos por el medio que eligieron; al cerrar la venta regístrala en Pedidos.</p>
+  <table class="tb"><thead><tr><th>Fecha y hora</th><th>Folio</th><th>Cliente</th><th>Contacto</th><th>Modelo</th><th>Mensaje</th><th>Estado</th><th></th></tr></thead><tbody id="sol">${l.map(s => `<tr data-id="${s.id}"><td>${fechaHora(s.created_at)}</td><td><code>${s.id.slice(0, 8).toUpperCase()}</code></td><td>${esc(s.nombre)}</td>
+    <td>${MEDIO[s.medio] || esc(s.medio)}: <b>${esc(s.contacto)}</b></td><td>${s.diseno ? esc(s.diseno) : '<span class="muted">Consulta</span>'}${s.tamano ? ` · ${esc(s.tamano)}` : ''}${s.cantidad > 1 ? ` · ${s.cantidad} pzas` : ''}${s.entrega ? `<br><small class="muted">${s.entrega === 'domicilio' ? 'A domicilio' : 'Punto de entrega'}</small>` : ''}</td>
+    <td class="msg">${esc(s.mensaje || '')}</td><td><select class="estado" aria-label="Estado">${ESTADOS.map(e => `<option ${e === s.estado ? 'selected' : ''}>${e}</option>`).join('')}</select></td><td class="n"><button class="small">Borrar</button></td></tr>`).join('') || '<tr><td colspan="8" class="muted">Aún no hay solicitudes.</td></tr>'}</tbody></table>`);
+  const t = $('sol');
+  t.onchange = async e => { const id = e.target.closest('tr').dataset.id; try { await editarSolicitud(id, { estado: e.target.value }); } catch (er) { fail(er); await abrirSolicitudes(); } };
+  t.onclick = e => { const b = e.target.closest('button'); if (b) accion('¿Borrar esta solicitud? No se puede deshacer.', () => borrarSolicitud(b.closest('tr').dataset.id), abrirSolicitudes); };
+}
+const abrirSolicitudes = abrir(verSolicitudes);

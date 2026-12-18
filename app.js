@@ -232,10 +232,32 @@ M.addEventListener('mousedown', e => { if (e.target === M) closeM(); });
  
 async function openModal() {
   let list; try { list = await listDrawings(); } catch (e) { return fail(e); }
-  modal(`<div class="gal">${list.map(d => `<div data-id="${d.id}"><button data-a="abrir">${d.thumb ? `<img src="${d.thumb}" alt="">` : '<div class="noimg"></div>'}${esc(d.name)}</button><div class="gacts"><button class="small" data-a="borrar">Borrar</button></div></div>`).join('') || '<p style="grid-column:1/-1">Aún no hay dibujos guardados.</p>'}</div><div class="acts"><button id="of">Abrir archivo .cub…</button></div>`);
+  modal(`<div class="gal">${list.map(d => `<div data-id="${d.id}"><button data-a="abrir">${d.thumb ? `<img src="${d.thumb}" alt="">` : '<div class="noimg"></div>'}${esc(d.name)}</button><div class="gacts">${S.rol === 'admin' ? `<label class="pub" title="Mostrar en el catálogo de la página web"><input type="checkbox" data-a="publicar" ${d.publicado ? 'checked' : ''}> En la página</label><button class="small" data-a="desc">Descripción</button> <button class="small" data-a="foto" title="Foto real de la figura para la página">${d.foto ? 'Cambiar foto' : 'Foto'}</button>${d.foto ? ' <button class="small" data-a="sinfoto">Quitar foto</button>' : ''} <button class="small" data-a="ig" title="Enlace a la publicación de Instagram">${d.instagram ? 'Instagram ✓' : 'Instagram'}</button> ` : ''}<button class="small" data-a="borrar">Borrar</button></div></div>`).join('') || '<p style="grid-column:1/-1">Aún no hay dibujos guardados.</p>'}</div><div class="acts"><button id="of">Abrir archivo .cub…</button></div>`);
+  M.querySelector('.gal').onchange = async e => {      // admin: mostrar u ocultar en el catálogo de la página
+    const c = e.target; if (c.dataset.a !== 'publicar') return; const id = c.closest('[data-id]').dataset.id;
+    c.disabled = true; try { await editarDibujo(id, { publicado: c.checked }); list.find(x => x.id === id).publicado = c.checked; } catch (er) { c.checked = !c.checked; fail(er); } finally { c.disabled = false; }
+  };
   M.querySelector('.gal').onclick = async e => {
-    const b = e.target.closest('button'); if (!b) return; const id = b.closest('[data-id]').dataset.id;
-    if (b.dataset.a === 'borrar') return borrarGuardado(id, list.find(x => x.id === id).name);
+    const b = e.target.closest('button'); if (!b) return; const id = b.closest('[data-id]').dataset.id, it = list.find(x => x.id === id);
+    if (b.dataset.a === 'borrar') return borrarGuardado(id, it.name);
+    if (b.dataset.a === 'desc') {
+      const t = prompt(`Descripción de "${it.name}" para la página web (vacío = sin descripción):`, it.descripcion || ''); if (t === null) return;
+      try { await editarDibujo(id, { descripcion: t.trim() || null }); it.descripcion = t.trim() || null; } catch (er) { fail(er); } return;
+    }
+    if (b.dataset.a === 'foto') {
+      const f = document.createElement('input'); f.type = 'file'; f.accept = 'image/*';
+      f.onchange = async () => { if (!f.files[0]) return; b.disabled = true; b.textContent = 'Subiendo…'; try { await subirFoto(id, f.files[0], it.foto); } catch (er) { fail(er); } await openModal(); };
+      return f.click();
+    }
+    if (b.dataset.a === 'sinfoto') {
+      if (!confirm(`¿Quitar la foto de "${it.name}"? En la página se verá el dibujo.`)) return;
+      try { await quitarFoto(id, it.foto); } catch (er) { fail(er); } return openModal();
+    }
+    if (b.dataset.a === 'ig') {
+      const t = prompt(`Enlace de la publicación de Instagram de "${it.name}" (vacío = sin enlace):`, it.instagram || ''); if (t === null) return;
+      const url = t.trim(); if (url && !/^https:\/\/(www\.)?instagram\.com\/(p|reel)\/[\w-]+/.test(url)) return alert('Pega el enlace de una publicación, por ejemplo https://www.instagram.com/p/ABC123/');
+      try { await editarDibujo(id, { instagram: url || null }); } catch (er) { fail(er); } return openModal();
+    }
     if (S.dirty && !confirm('Hay cambios sin guardar. ¿Abrir de todos modos?')) return;
     let d; try { d = await loadDrawing(id); } catch (er) { return fail(er); }
     fromCub(d, id); closeM();
